@@ -3,19 +3,26 @@ import cv2
 import numpy as np
 from PIL import Image
 from transformers import pipeline
+import gc  # Garbage Collection to keep RAM clean
 
-# Use 'small' instead of 'base' or 'large' for guaranteed stability on free CPU
-# 'small' uses significantly less RAM and disk space
-print("Initializing pipeline...")
-pipe = pipeline("image-to-text", model="microsoft/trocr-small-handwritten")
+# Use 'small' to ensure the 'Starting' phase doesn't crash the RAM
+MODEL_NAME = "microsoft/trocr-small-handwritten"
+
+print(f"Loading {MODEL_NAME}...")
+try:
+    # Using pipeline is more memory-efficient during startup
+    ocr_pipe = pipeline("image-to-text", model=MODEL_NAME)
+except Exception as e:
+    print(f"Crash during model load: {e}")
 
 def get_lines(img_array):
     gray = cv2.cvtColor(img_array, cv2.COLOR_RGB2GRAY)
-    # Use simple thresholding to reduce CPU load
-    _, thresh = cv2.threshold(gray, 180, 255, cv2.THRESH_BINARY_INV)
+    # Adaptive thresholding is safer for phone-quality photos
+    binary = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
+                                   cv2.THRESH_BINARY_INV, 11, 2)
     
-    kernel = np.ones((5, 80), np.uint8)
-    dilation = cv2.dilate(thresh, kernel, iterations=1)
+    kernel = np.ones((5, 85), np.uint8)
+    dilation = cv2.dilate(binary, kernel, iterations=1)
     
     contours, _ = cv2.findContours(dilation, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     contours = sorted(contours, key=lambda ctr: cv2.boundingRect(ctr)[1])
@@ -28,30 +35,34 @@ def get_lines(img_array):
             line_images.append(Image.fromarray(roi).convert("RGB"))
     return line_images
 
-def process(input_img):
-    if input_img is None: return "Upload an image."
+def process_image(input_img):
+    if input_img is None:
+        return "No image uploaded."
     
     lines = get_lines(input_img)
-    if not lines: return "No text found."
+    if not lines:
+        return "No text lines detected. Please ensure the handwriting is clear."
     
-    results = []
+    transcriptions = []
     for line in lines:
         try:
-            # The pipeline handles resizing and preprocessing internally
-            prediction = pipe(line)
-            text = prediction[0]['generated_text']
-            results.append(text)
-        except Exception as e:
-            print(f"Line error: {e}")
+            # Inference
+            out = ocr_pipe(line)
+            transcriptions.append(out[0]['generated_text'])
+        except Exception:
             continue
+        finally:
+            # Force memory cleanup after each line
+            gc.collect()
             
-    return "\n".join(results)
+    return "\n".join(transcriptions)
 
 demo = gr.Interface(
-    fn=process,
-    inputs=gr.Image(type="numpy"),
-    outputs="text",
-    title="Lightweight OCR"
+    fn=process_image,
+    inputs=gr.Image(type="numpy", label="Upload Handwriting"),
+    outputs=gr.Textbox(label="Result"),
+    title="Stable Handwritten OCR",
+    description="This version uses a lightweight model to prevent crashes on the free tier."
 )
 
 if __name__ == "__main__":
