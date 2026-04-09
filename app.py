@@ -1,78 +1,76 @@
-import gradio as gr
+import torch
 import cv2
 import numpy as np
+import gradio as gr
 from PIL import Image
-from transformers import pipeline
-import gc
+from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
-# 1. Load the small model for speed/stability
-pipe = pipeline("image-to-text", model="microsoft/trocr-small-handwritten")
+# 1. Setup - Force CPU for the free Hugging Face tier
+device = "cpu"
+processor = TrOCRProcessor.from_pretrained('microsoft/trocr-large-handwritten')
+model = VisionEncoderDecoderModel.from_pretrained('microsoft/trocr-large-handwritten').to(device)
 
-def process_and_debug(input_img):
-    if input_img is None:
-        return "Please upload an image.", None
+def get_lines_from_image(img_array):
+    # Gradio gives us a numpy array directly
+    gray = cv2.cvtColor(img_array, cv2.COLOR_RGB2GRAY)
     
-    # --- STEP 1: PREPROCESSING ---
-    gray = cv2.cvtColor(input_img, cv2.COLOR_RGB2GRAY)
-    # Adaptive thresholding to handle lighting
-    binary = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
-                                   cv2.THRESH_BINARY_INV, 21, 10)
-    
-    # Dilation to connect letters into lines
-    kernel = np.ones((5, 60), np.uint8) 
-    dilation = cv2.dilate(binary, kernel, iterations=1)
-    
-    # --- STEP 2: SEGMENTATION ---
+    # Binary threshold
+    _, thresh = cv2.threshold(gray, 180, 255, cv2.THRESH_BINARY_INV)
+
+    # Dilate horizontally to join letters into lines
+    kernel = np.ones((5, 100), np.uint8) 
+    dilation = cv2.dilate(thresh, kernel, iterations=1)
+
+    # Find the boundaries of each line
     contours, _ = cv2.findContours(dilation, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    
+    # Sort contours from top to bottom
     contours = sorted(contours, key=lambda ctr: cv2.boundingRect(ctr)[1])
-    
-    # Create a debug image to show found lines
-    debug_view = input_img.copy()
+
     line_images = []
-    
     for ctr in contours:
         x, y, w, h = cv2.boundingRect(ctr)
-        # Filter: Ignore very small dots or thin lines
-        if w > 40 and h > 15:
-            # Draw green boxes on debug image
-            cv2.rectangle(debug_view, (x, y), (x+w, y+h), (0, 255, 0), 2)
+        if h > 15 and w > 15:
+            # Add padding
+            y_start, y_end = max(0, y-10), min(img_array.shape[0], y+h+10)
+            x_start, x_end = max(0, x-10), min(img_array.shape[1], x+w+10)
             
-            roi = input_img[max(0, y-5):y+h+5, max(0, x-5):x+w+5]
-            if roi.size > 0:
-                line_images.append(Image.fromarray(roi).convert("RGB"))
-    
-    # --- STEP 3: INFERENCE ---
-    if not line_images:
-        # Fallback: Try the whole image if no lines found
-        try:
-            res = pipe(Image.fromarray(input_img).convert("RGB"))
-            return f"[Single Line Mode]: {res[0]['generated_text']}", debug_view
-        except:
-            return "No text detected in lines or full image.", debug_view
-
-    final_text = []
-    for line in line_images:
-        try:
-            out = pipe(line)
-            final_text.append(out[0]['generated_text'])
-        except:
-            continue
-        finally:
-            gc.collect()
+            roi = img_array[y_start:y_end, x_start:x_end]
+            line_images.append(Image.fromarray(roi)) # ROI is already RGB from Gradio
             
-    return "\n".join(final_text), debug_view
+    return line_images
 
-# --- GRADIO UI ---
-with gr.Blocks() as demo:
-    gr.Markdown("## Handwritten OCR with Debug View")
-    with gr.Row():
-        input_view = gr.Image(type="numpy", label="Upload Image")
-        output_debug = gr.Image(label="What the AI sees (Green Boxes)")
-    
-    output_text = gr.Textbox(label="Recognized Text")
-    submit_btn = gr.Button("Transcribe")
-    
-    submit_btn.click(fn=process_and_debug, inputs=input_view, outputs=[output_text, output_debug])
+def full_pipeline(input_img):
+    if input_img is None:
+        return "Please upload an image."
+        
+    lines = get_lines_from_image(input_img)
+    if not lines:
+        return "No text lines detected. Try a clearer image."
+
+    final_transcript = []
+    for line_img in lines:
+        pixel_values = processor(images=line_img, return_tensors="pt").pixel_values.to(device)
+        
+        with torch.no_grad():
+            generated_ids = model.generate(pixel_values)
+        
+        text = processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
+        
+        # Cleanup
+        text = text.strip().rstrip('. ').strip()
+        final_transcript.append(text)
+
+    return " ".join(final_transcript)
+
+# Gradio UI Setup
+demo = gr.Interface(
+    fn=full_pipeline, 
+    inputs=gr.Image(), 
+    outputs="text",
+    title="Handwritten Paragraph to Typed Text",
+    description="Upload a handwritten paragraph."
+)
 
 if __name__ == "__main__":
     demo.launch()
