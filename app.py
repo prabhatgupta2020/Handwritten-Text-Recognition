@@ -3,87 +3,76 @@ import cv2
 import numpy as np
 from PIL import Image
 from transformers import pipeline
-import gc  # Essential for cleaning up RAM
-import torch
+import gc
 
-# 1. Use the 'small' model to stay under the 16GB RAM limit
-MODEL_NAME = "microsoft/trocr-small-handwritten"
+# 1. Load the small model for speed/stability
+pipe = pipeline("image-to-text", model="microsoft/trocr-small-handwritten")
 
-print(f"Loading {MODEL_NAME}...")
-try:
-    # Use pipeline for memory-efficient loading
-    pipe = pipeline("image-to-text", model=MODEL_NAME, device=-1) # -1 forces CPU
-except Exception as e:
-    print(f"Load Error: {e}")
-
-def get_lines(img_array):
-    gray = cv2.cvtColor(img_array, cv2.COLOR_RGB2GRAY)
+def process_and_debug(input_img):
+    if input_img is None:
+        return "Please upload an image.", None
     
-    # Adaptive Thresholding helps in various lighting conditions
+    # --- STEP 1: PREPROCESSING ---
+    gray = cv2.cvtColor(input_img, cv2.COLOR_RGB2GRAY)
+    # Adaptive thresholding to handle lighting
     binary = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
                                    cv2.THRESH_BINARY_INV, 21, 10)
     
-    # Dilation connects letters into a single line block
-    kernel = np.ones((5, 100), np.uint8) 
+    # Dilation to connect letters into lines
+    kernel = np.ones((5, 60), np.uint8) 
     dilation = cv2.dilate(binary, kernel, iterations=1)
     
+    # --- STEP 2: SEGMENTATION ---
     contours, _ = cv2.findContours(dilation, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     contours = sorted(contours, key=lambda ctr: cv2.boundingRect(ctr)[1])
     
+    # Create a debug image to show found lines
+    debug_view = input_img.copy()
     line_images = []
+    
     for ctr in contours:
         x, y, w, h = cv2.boundingRect(ctr)
-        if w > 30 and h > 15:
-            # Crop with small padding
-            roi = img_array[max(0, y-5):y+h+5, max(0, x-5):x+w+5]
+        # Filter: Ignore very small dots or thin lines
+        if w > 40 and h > 15:
+            # Draw green boxes on debug image
+            cv2.rectangle(debug_view, (x, y), (x+w, y+h), (0, 255, 0), 2)
+            
+            roi = input_img[max(0, y-5):y+h+5, max(0, x-5):x+w+5]
             if roi.size > 0:
                 line_images.append(Image.fromarray(roi).convert("RGB"))
     
-    # Cleanup OpenCV objects
-    del gray, binary, dilation
-    gc.collect()
-    return line_images
-
-def process_image(input_img):
-    if input_img is None:
-        return "Please upload an image."
-    
-    lines = get_lines(input_img)
-    
-    # If segmentation fails, try the whole image as a backup
-    if not lines:
+    # --- STEP 3: INFERENCE ---
+    if not line_images:
+        # Fallback: Try the whole image if no lines found
         try:
-            full_img = Image.fromarray(input_img).convert("RGB")
-            # Downsize for safety
-            full_img.thumbnail((800, 800))
-            res = pipe(full_img)
-            return f"[Single Line Mode]: {res[0]['generated_text']}"
+            res = pipe(Image.fromarray(input_img).convert("RGB"))
+            return f"[Single Line Mode]: {res[0]['generated_text']}", debug_view
         except:
-            return "No text detected."
+            return "No text detected in lines or full image.", debug_view
 
-    final_results = []
-    for line in lines:
+    final_text = []
+    for line in line_images:
         try:
-            # Process one line
             out = pipe(line)
-            text = out[0]['generated_text']
-            if text.strip():
-                final_results.append(text.strip())
-        except Exception:
+            final_text.append(out[0]['generated_text'])
+        except:
             continue
         finally:
-            # Force RAM cleanup after EVERY line
             gc.collect()
             
-    return "\n".join(final_results)
+    return "\n".join(final_text), debug_view
 
-demo = gr.Interface(
-    fn=process_image,
-    inputs=gr.Image(type="numpy", label="Upload Handwriting"),
-    outputs=gr.Textbox(label="Result"),
-    title="Stable Handwritten OCR (v3)",
-    description="Optimized for HF Free Tier. Uses TrOCR-Small and aggressive RAM management."
-)
+# --- GRADIO UI ---
+with gr.Blocks() as demo:
+    gr.Markdown("## Handwritten OCR with Debug View")
+    with gr.Row():
+        input_view = gr.Image(type="numpy", label="Upload Image")
+        output_debug = gr.Image(label="What the AI sees (Green Boxes)")
+    
+    output_text = gr.Textbox(label="Recognized Text")
+    submit_btn = gr.Button("Transcribe")
+    
+    submit_btn.click(fn=process_and_debug, inputs=input_view, outputs=[output_text, output_debug])
 
 if __name__ == "__main__":
     demo.launch()
