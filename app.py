@@ -69,7 +69,7 @@ demo = gr.Interface(
     inputs=gr.Image(), 
     outputs="text",
     title="Handwritten Paragraph to Typed Text",
-    description="Upload a handwritten paragraph. The app will split it into lines and transcribe it using Microsoft's TrOCR."
+    description="Upload a handwritten paragraph."
 )
 
 if __name__ == "__main__":
