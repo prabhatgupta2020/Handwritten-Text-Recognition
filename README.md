@@ -57,14 +57,3 @@ The logic is wrapped in a **Gradio** web interface, allowing users to upload ima
 * `README.md`: Documentation and project metadata.
 
 ---
-
-## 💡 How to Run Locally
-
-1. **Clone the repository:**
-   ```bash
-   git clone [Your-Repo-Link]
-   cd Hand_written_text_recognition
-2. **Install dependencies:**
-   pip install -r requirements.txt
-3. **Run the app:**
-   python app.py
