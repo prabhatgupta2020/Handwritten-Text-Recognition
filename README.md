@@ -14,7 +14,7 @@ pinned: false
 This project is a robust **Handwritten Text Recognition (HTR)** pipeline that converts full paragraphs of handwriting into digital, editable text. It bridges the gap between traditional Computer Vision and modern Deep Learning by combining **OpenCV** with **Transformer-based models**.
 
 ## 🚀 Live Demo
-You can try the live application on Hugging Face Spaces: [PrabhatGupta786/Hand_written_text_recognition]
+You can try the live application on Hugging Face Spaces: [https://huggingface.co/spaces/PrabhatGupta786/Hand_written_text_recognition]
 
 ---
 
