@@ -5,7 +5,7 @@ import gradio as gr
 from PIL import Image
 from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
-# 1. Setup - Force CPU for the free Hugging Face tier
+# 1. Setup 
 device = "cpu"
 processor = TrOCRProcessor.from_pretrained('microsoft/trocr-large-handwritten')
 model = VisionEncoderDecoderModel.from_pretrained('microsoft/trocr-large-handwritten').to(device)
